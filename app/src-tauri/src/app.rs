@@ -16,6 +16,7 @@ use slint::{Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffe
 use vl_core::doctor::{self, Check, Fix, Level};
 use vl_core::{detect, icon, router, scheme, shortcuts, AppId, AppInstall, Decision, Launcher, Profile, ProfileInput, ProviderKind, Settings};
 
+use crate::workspaces::Layout;
 use crate::i18n::{self, t, tf};
 use crate::{update, App, AppRow, AppWindow, CheckRow, ChoiceRow, ProfileView, SegOption, SideRow, Theme, ToastItem, Tr};
 
@@ -31,7 +32,70 @@ pub const COLORS: [&str; 10] = ["#D97757", "#E5484D", "#F59E0B", "#2F9E62", "#14
 
 // ───────────────────────── what the worker reads ─────────────────────────
 
+// A rail continues through descendants only if another sibling follows.
+fn connect_timeline(rows: &mut [SideRow]) {
+    let mut next = [false; 4];
+    for row in rows.iter_mut().rev() {
+        let depth = row.depth as usize;
+        next[depth + 1..].fill(false);
+        row.last = !next[depth];
+        row.outer_rail = depth > 1 && next[1];
+        row.inner_rail = depth > 2 && next[2];
+        next[depth] = true;
+    }
+}
+
+// Each header owns only its direct profile children. Keep collapsed groups
+// in this model so move controls use the same order even when hidden.
+fn sidebar_sections<'a>(layout: &Layout, s: &'a Snap) -> Vec<(SideRow, Vec<&'a PSnap>)> {
+    let visible = s.visible();
+    let grouped = !layout.groups.is_empty();
+    let depth = i32::from(grouped);
+    let mut sections = Vec::new();
+    for name in layout.groups.iter().map(|g| g.name.as_str()).chain([""]) {
+        let header = |key: String, label: String, level: i32| SideRow {
+            header: true,
+            depth: level,
+            height: if level == 0 { 40 } else { 26 },
+            workspace: name.into(),
+            provider: key.into(),
+            label: label.into(),
+            ..Default::default()
+        };
+        if grouped {
+            let label = if name.is_empty() { t("workspace.other") } else { name.to_owned() };
+            sections.push((header(format!("ws:{name}"), label, 0), vec![]));
+        }
+        for app in &s.apps {
+            let mut list: Vec<_> = visible.iter().copied()
+                .filter(|p| p.p.provider == app.provider && layout.group(&p.p.id) == name).collect();
+            if list.is_empty() {
+                continue;
+            }
+            list.sort_by_key(|p| layout.position(name, &p.p.id));
+            let key = format!("app:{}:{name}", app.provider.id());
+            let mut provider = header(key.clone(), app.name.clone(), depth);
+            if app.install.is_none() {
+                provider.note = t("nav.notInstalled").into();
+            }
+            sections.push((provider, vec![]));
+            for live in [true, false] {
+                let profiles: Vec<_> = list.iter().copied().filter(|p| p.running == live).collect();
+                if !profiles.is_empty() {
+                    let label = t(if live { "status.running" } else { "status.stopped" });
+                    let mut status = header(format!("{live}:{key}"), label, depth + 1);
+                    status.live = live;
+                    status.status = true;
+                    sections.push((status, profiles));
+                }
+            }
+        }
+    }
+    sections
+}
+
 struct PSnap {
+    usage: crate::quota::Usage,
     p: Profile,
     data_dir: String,
     running: bool,
@@ -79,13 +143,35 @@ impl Snap {
             .iter()
             .flat_map(|app| {
                 let rows: Vec<&PSnap> = self.profiles.iter().filter(|p| p.p.provider == app.provider).collect();
-                if app.install.is_none() && !rows.iter().any(|p| p.p.isolated) {
+                if app.install.is_none() && !rows.iter().any(|p| p.p.isolated || p.running) {
                     vec![]
                 } else {
                     rows
                 }
             })
             .collect()
+    }
+}
+
+fn desktop_notice(message: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let body = message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        std::process::Command::new("notify-send")
+            .args(["--app-name=VibeLauncher", "--", "VibeLauncher · Codex", &body])
+            .status().is_ok_and(|status| status.success())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", r#"display notification (item 1 of argv) with title "VibeLauncher · Codex""#,
+                   "-e", "end run", "--", message])
+            .status().is_ok_and(|status| status.success())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = message;
+        false
     }
 }
 
@@ -103,6 +189,7 @@ fn to_pixels(img: image::RgbaImage, size: u32) -> Pixels {
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 pub struct Worker {
+    quotas: crate::quota::Cache,
     launcher: Option<Launcher>,
     icons: HashMap<String, Option<Pixels>>,
 }
@@ -118,6 +205,7 @@ impl Worker {
     }
 
     fn snapshot(&mut self) -> Result<Snap, String> {
+        let mut quotas = std::mem::take(&mut self.quotas);
         let mut icons = std::mem::take(&mut self.icons);
         let r = self.with(|l| {
             let snap = l.snapshot();
@@ -146,6 +234,9 @@ impl Worker {
                     install: inst,
                 });
             }
+            let quota_file = l.paths.state_dir.join("quotas.json");
+            quotas.load(&quota_file);
+            let mut quota_keys = Vec::new();
             let profiles = l
                 .config
                 .profiles
@@ -165,7 +256,17 @@ impl Worker {
                     let key = format!("{}|{}|{}|{:?}", p.id, p.color, p.isolated, inst.as_ref().and_then(|i| i.icon.clone()));
                     let icon = icons.entry(key).or_insert_with(|| Some(to_pixels(icon::compose(inst.as_ref(), p), 128))).clone();
                     let app_name = l.config.app_name(&p.provider);
+                    let usage = if p.provider.builtin() == Some(ProviderKind::ChatGpt) {
+                        let home = if p.isolated { root.join("codex-home") } else { vl_core::paths::home_dir().join(".codex") };
+                        let key = format!("{}:{}:{}", p.id, p.created_at.timestamp_micros(), home.display());
+                        let usage = quotas.read(home, &key, !running.is_empty());
+                        quota_keys.push(key);
+                        usage
+                    } else {
+                        Default::default()
+                    };
                     PSnap {
+                        usage,
                         data_dir: if p.isolated { root.display().to_string() } else { String::new() },
                         running: !running.is_empty(),
                         lost,
@@ -176,6 +277,7 @@ impl Worker {
                     }
                 })
                 .collect();
+            quotas.flush(&quota_file, &quota_keys);
             Ok(Snap {
                 profiles,
                 apps,
@@ -185,6 +287,7 @@ impl Worker {
                 cli: vl_core::paths::self_exe().display().to_string(),
             })
         });
+        self.quotas = quotas;
         self.icons = icons;
         r
     }
@@ -195,7 +298,7 @@ fn spawn_worker() -> mpsc::Sender<Job> {
     std::thread::Builder::new()
         .name("launcher".into())
         .spawn(move || {
-            let mut w = Worker { launcher: None, icons: HashMap::new() };
+            let mut w = Worker { quotas: Default::default(), launcher: None, icons: HashMap::new() };
             for job in rx {
                 job(&mut w);
             }
@@ -239,6 +342,7 @@ enum Sheet {
     None,
     New { provider: AppId },
     Edit { id: String },
+    Workspace(String),
     Delete { id: String },
     Login { id: String, phase: LoginPhase, deadline: Instant },
     Route(RouteReq),
@@ -271,8 +375,11 @@ pub struct Ctl {
     sheet: Sheet,
     checks: Option<Vec<Check>>,
     log: Option<Vec<String>>,
-    /// Sidebar groups folded away, by app id.
+    layout: Layout,
+    layout_file: Option<PathBuf>,
+    /// Collapsed sidebar sections.
     collapsed: BTreeSet<String>,
+    open_quota: Option<String>,
     /// What "Other app…" found, until the profile is created.
     new_app: Option<detect::Detected>,
     /// Why the app picked with "Other app…" can't be used.
@@ -288,6 +395,7 @@ pub struct Ctl {
     images: HashMap<usize, Image>,
     doctor_at: Instant,
     focused: bool,
+    pending_notices: Vec<String>,
     /// Settings being saved: shown (and built on by the next change) until
     /// the saves are done, so quick changes in a row don't undo each other.
     pending_settings: Option<Settings>,
@@ -355,6 +463,11 @@ impl Ctl {
                         if let Some(p) = &c.pending_settings {
                             s.settings = p.clone();
                         }
+                        let g = c.win.global::<App>();
+                        if s.profile(&g.get_opening()).is_some_and(|p| p.running) {
+                            g.set_opening("".into());
+                        }
+                        c.notify_quota_recovery(&s);
                         c.snap = Some(Rc::new(s));
                         c.load_error = None;
                     }
@@ -363,6 +476,41 @@ impl Ctl {
                 c.after_refresh();
             },
         );
+    }
+
+    fn notify_quota_recovery(&mut self, next: &Snap) {
+        let Some(previous) = self.snap.clone() else { return };
+        let now = now_secs();
+        for profile in &next.profiles {
+            if profile.p.provider.builtin() != Some(ProviderKind::ChatGpt) {
+                continue;
+            }
+            let Some(old) = previous.profile(&profile.p.id) else { continue };
+            if old.p.created_at != profile.p.created_at || old.data_dir != profile.data_dir {
+                continue;
+            }
+            let key = match old.usage.recovery(profile.usage, now) {
+                Some(crate::quota::Recovery::Confirmed) => "quota.available",
+                Some(crate::quota::Recovery::Scheduled) => "quota.scheduled",
+                None => continue,
+            };
+            let message = tf(key, &[("name", &profile.p.name)]);
+            if self.focused {
+                self.toast(message, false);
+            } else {
+                std::thread::spawn(move || {
+                    if !desktop_notice(&message) {
+                        later(move |c| {
+                            if c.focused {
+                                c.toast(message, false);
+                            } else {
+                                c.pending_notices.push(message);
+                            }
+                        });
+                    }
+                });
+            }
+        }
     }
 
     fn after_refresh(&mut self) {
@@ -458,6 +606,45 @@ impl Ctl {
         }
     }
 
+    fn sections<'a>(&self, s: &'a Snap) -> Vec<(SideRow, Vec<&'a PSnap>)> {
+        sidebar_sections(&self.layout, s)
+    }
+
+    fn store_layout(&mut self, mut layout: Layout) {
+        let Some(path) = &self.layout_file else {
+            self.toast(t("workspace.error"), true);
+            return;
+        };
+        if let Some(s) = &self.snap {
+            layout.retain(|id| s.profile(id).is_some());
+        }
+        if let Err(e) = layout.save(path) {
+            self.toast(e.to_string(), true);
+            return;
+        }
+        self.layout = layout;
+        if matches!(self.sheet, Sheet::Workspace(_)) {
+            self.sheet = Sheet::None;
+        }
+        self.render();
+    }
+
+    fn place(&mut self, id: &str, group: &str, anchor: &str, after: bool) {
+        let Some(s) = &self.snap else { return };
+        let Some(profile) = s.profile(id) else { return };
+        if self.layout.groups.is_empty() && !s.profile(anchor).is_some_and(|p| p.p.provider == profile.p.provider) {
+            return;
+        }
+        let mut layout = self.layout.clone();
+        let visible: Vec<_> = s.visible().iter().map(|p| p.p.id.clone()).collect();
+        layout.place(id, group, anchor, after, &visible);
+        self.collapsed.remove(&format!("ws:{group}"));
+        let key = format!("app:{}:{group}", profile.p.provider.id());
+        self.collapsed.remove(&key);
+        self.collapsed.remove(&format!("{}:{key}", profile.running));
+        self.store_layout(layout);
+    }
+
     fn render(&mut self) {
         let win = self.win.clone_strong();
         let g = win.global::<App>();
@@ -484,42 +671,46 @@ impl Ctl {
             .into(),
         );
 
-        // sidebar
         let mut rows = Vec::new();
-        for app in &s.apps {
-            let pv = &app.provider;
-            let list: Vec<&PSnap> = s.profiles.iter().filter(|p| p.p.provider == *pv).collect();
-            if app.install.is_none() && !list.iter().any(|p| p.p.isolated) {
+        let mut hidden_below = None;
+        for (mut header, list) in self.sections(&s) {
+            if hidden_below.is_some_and(|level| header.depth > level) {
                 continue;
             }
-            let collapsed = self.collapsed.contains(pv.id());
-            rows.push(SideRow {
-                header: true,
-                provider: pv.id().into(),
-                label: app.name.as_str().into(),
-                note: if app.install.is_none() { t("nav.notInstalled").into() } else { SharedString::new() },
-                collapsed,
-                ..Default::default()
-            });
-            if collapsed {
+            header.collapsed = self.collapsed.contains(header.provider.as_str());
+            hidden_below = header.collapsed.then_some(header.depth);
+            let depth = header.depth + 1;
+            let workspace = header.workspace.clone();
+            rows.push(header);
+            if hidden_below.is_some() {
                 continue;
             }
             for p in list {
+                let expanded = self.open_quota.as_ref() == Some(&p.p.id);
+                let pv = &p.p.provider;
+                let app = s.app(pv);
                 rows.push(SideRow {
-                    header: false,
+                    live: p.running,
+                    depth,
+                    expanded,
+                    height: if expanded { 134 } else { 34 },
+                    workspace: workspace.clone(),
+                    codex: pv.builtin() == Some(ProviderKind::ChatGpt),
+                    quota: p.usage.view(),
                     provider: pv.id().into(),
                     label: p.p.name.as_str().into(),
                     id: p.p.id.as_str().into(),
                     icon: self.image(&p.icon),
                     color: color(&p.p.color),
-                    running: p.running,
-                    lost: p.lost,
                     pending: app.pending.as_ref().is_some_and(|(id, _)| *id == p.p.id),
                     ..Default::default()
                 });
             }
         }
-        g.set_side_rows(ModelRc::new(VecModel::from(rows)));
+        if !g.get_sidebar_pressed() {
+            connect_timeline(&mut rows);
+            g.set_side_rows(ModelRc::new(VecModel::from(rows)));
+        }
         let (warn, err) = self.checks.as_ref().map_or((0, 0), |cs| {
             (cs.iter().filter(|c| c.level == Level::Warning).count(), cs.iter().filter(|c| c.level == Level::Error).count())
         });
@@ -548,8 +739,9 @@ impl Ctl {
 
     fn profile_view(&mut self, s: &Snap, p: &PSnap) -> ProfileView {
         let app = s.app(&p.p.provider);
-        let order: Vec<&str> = s.profiles.iter().filter(|x| x.p.provider == p.p.provider).map(|x| x.p.id.as_str()).collect();
-        let pos = order.iter().position(|x| *x == p.p.id).unwrap_or(0);
+        let order =
+            self.sections(s).into_iter().map(|(_, list)| list).find(|list| list.iter().any(|x| x.p.id == p.p.id)).unwrap_or_default();
+        let pos = order.iter().position(|x| x.p.id == p.p.id).unwrap_or(0);
         let platform = if cfg!(target_os = "macos") {
             "macos"
         } else if cfg!(windows) {
@@ -558,6 +750,8 @@ impl Ctl {
             "linux"
         };
         ProfileView {
+            codex: p.p.provider.builtin() == Some(ProviderKind::ChatGpt),
+            quota: p.usage.view(),
             id: p.p.id.as_str().into(),
             name: p.p.name.as_str().into(),
             provider: p.p.provider.id().into(),
@@ -749,6 +943,7 @@ impl Ctl {
         g.set_sheet(
             match &sheet {
                 Sheet::None => "",
+                Sheet::Workspace(_) => "workspace",
                 Sheet::New { .. } => "new",
                 Sheet::Edit { .. } => "edit",
                 Sheet::Delete { .. } => "delete",
@@ -1038,6 +1233,7 @@ impl Ctl {
         if g.get_del_busy() {
             return;
         }
+        let deleted = id.clone();
         let with_data = g.get_del_with_data();
         let running = self.snap.as_ref().and_then(|s| s.profile(&id)).is_some_and(|p| p.running);
         let name = self.snap.as_ref().and_then(|s| s.profile(&id)).map(|p| p.p.name.clone()).unwrap_or_default();
@@ -1065,6 +1261,11 @@ impl Ctl {
                     Ok(()) => {
                         c.sheet = Sheet::None;
                         c.view = View::Auto;
+                        if c.layout.position(c.layout.group(&deleted), &deleted) != usize::MAX {
+                            let mut layout = c.layout.clone();
+                            layout.retain(|x| x != deleted);
+                            c.store_layout(layout);
+                        }
                         c.toast(tf("delete.done", &[("name", &name)]), false);
                         c.run_doctor();
                         c.refresh();
@@ -1506,8 +1707,9 @@ impl Ctl {
     }
 
     fn step(&mut self, by: i32) {
-        let Some(s) = self.snap.clone() else { return };
-        let ids: Vec<String> = s.visible().iter().map(|p| p.p.id.clone()).collect();
+        use slint::Model;
+        let ids: Vec<_> = self.win.global::<App>().get_side_rows().iter()
+            .filter(|r| !r.header).map(|r| r.id.to_string()).collect();
         if ids.is_empty() {
             return;
         }
@@ -1730,7 +1932,15 @@ pub fn install(win: &AppWindow, args: &[String]) {
     tr.on_t(|lang, key| i18n::t_in(&lang, &key).into());
     tr.on_t1(|lang, key, k, v| i18n::fill(&i18n::t_in(&lang, &key), &[(&k, &v)]).into());
 
+    let layout = vl_core::paths::Paths::detect().and_then(|paths| {
+        let file = paths.config_dir.join("workspaces.json");
+        Ok((Layout::load(&file)?, Some(file)))
+    });
+    let layout_error = layout.as_ref().err().map(|e| e.to_string());
+    let (layout, layout_file) = layout.unwrap_or_default();
     let c = Ctl {
+        layout,
+        layout_file,
         win: win.clone_strong(),
         tx,
         snap: None,
@@ -1740,6 +1950,7 @@ pub fn install(win: &AppWindow, args: &[String]) {
         checks: None,
         log: None,
         collapsed: BTreeSet::new(),
+        open_quota: None,
         new_app: None,
         app_refusal: None,
         toasts: Vec::new(),
@@ -1753,6 +1964,7 @@ pub fn install(win: &AppWindow, args: &[String]) {
         images: HashMap::new(),
         doctor_at: Instant::now(),
         focused: true,
+        pending_notices: Vec::new(),
         theme_override: None,
         pending_settings: None,
         saves: 0,
@@ -1761,6 +1973,9 @@ pub fn install(win: &AppWindow, args: &[String]) {
     CTL.with(|x| *x.borrow_mut() = Some(c));
     wire(win);
     ctl(|c| {
+        if let Some(e) = layout_error {
+            c.toast(e, true);
+        }
         c.refresh();
         c.run_doctor();
         // Poll while the window is in front.
@@ -1779,6 +1994,17 @@ pub fn install(win: &AppWindow, args: &[String]) {
         second.start(TimerMode::Repeated, Duration::from_secs(1), || {
             ctl(|c| c.tick_login());
         });
+        // Match the usage cache interval while the manager is in the background.
+        let background = Timer::default();
+        background.start(TimerMode::Repeated, Duration::from_secs(30), || {
+            ctl(|c| {
+                if !c.focused && c.snap.as_ref().is_some_and(|s| s.profiles.iter()
+                    .any(|p| p.p.provider.builtin() == Some(ProviderKind::ChatGpt))) {
+                    c.refresh();
+                }
+            });
+        });
+        c.timers.push(background);
         c.timers.push(poll);
         c.timers.push(second);
     });
@@ -1798,6 +2024,9 @@ fn wire(win: &AppWindow) {
                     let gained = f && !c.focused;
                     c.focused = f;
                     if gained {
+                        for message in std::mem::take(&mut c.pending_notices) {
+                            c.toast(message, false);
+                        }
                         c.work(
                             |w| {
                                 let _ = w.with(|l| {
@@ -1848,6 +2077,23 @@ fn wire(win: &AppWindow) {
     g.on_new_profile(|pv| {
         ctl(|c| c.open_profile_sheet(None, (!pv.is_empty()).then(|| AppId::parse(&pv))));
     });
+    g.on_toggle_quota(|id| {
+        ctl(|c| {
+            let key = id.to_string();
+            c.open_quota = (c.open_quota.as_ref() != Some(&key)).then_some(key);
+            c.render();
+            // Return the expanded row's bottom after any previously open panel has closed.
+            use slint::Model;
+            let mut bottom = 0;
+            for row in c.win.global::<App>().get_side_rows().iter() {
+                bottom += row.height;
+                if row.expanded {
+                    return bottom;
+                }
+            }
+            0
+        }).unwrap_or_default()
+    });
     g.on_toggle_section(|pv| {
         ctl(|c| {
             let pv = pv.to_string();
@@ -1859,7 +2105,37 @@ fn wire(win: &AppWindow) {
     });
     g.on_launch(|id| {
         let id = id.to_string();
-        ctl(|c| c.act("open", move |l| l.launch(&id, None), None));
+        ctl(|c| {
+            let g = c.win.global::<App>();
+            if !g.get_opening().is_empty() || !c.busy.is_empty() {
+                return;
+            }
+            if c.snap.as_ref().and_then(|s| s.profile(&id)).is_some_and(|p| p.running) {
+                c.act("open", move |l| l.launch(&id, None), None);
+                return;
+            }
+            g.set_opening(id.as_str().into());
+            c.work(
+                move |w| w.with(|l| l.launch(&id, None)),
+                |c, result| {
+                    if let Err(e) = result {
+                        c.win.global::<App>().set_opening("".into());
+                        c.toast(e, true);
+                    }
+                    c.refresh();
+                },
+            );
+            let opening = g.get_opening();
+            Timer::single_shot(Duration::from_secs(15), move || {
+                ctl(|c| {
+                    let g = c.win.global::<App>();
+                    if g.get_opening() == opening {
+                        g.set_opening("".into());
+                        c.refresh();
+                    }
+                });
+            });
+        });
     });
     g.on_sign_in(|id| {
         ctl(|c| c.open_login(id.to_string()));
@@ -1931,22 +2207,58 @@ fn wire(win: &AppWindow) {
             }
         });
     });
+    g.on_workspace_edit(|name| {
+        ctl(|c| {
+            let g = c.win.global::<App>();
+            g.set_ws_name(name.clone());
+            g.set_ws_editing(!name.is_empty());
+            g.set_ws_error("".into());
+            c.sheet = Sheet::Workspace(name.to_string());
+            c.render();
+        });
+    });
+    g.on_workspace_save(|remove| {
+        ctl(|c| {
+            let Sheet::Workspace(old) = &c.sheet else { return };
+            let g = c.win.global::<App>();
+            let mut layout = c.layout.clone();
+            if remove {
+                layout.remove(old);
+            } else if !layout.edit(old, &g.get_ws_name()) {
+                g.set_ws_error(t("workspace.invalid").into());
+                return;
+            }
+            c.collapsed.remove(&format!("ws:{old}"));
+            c.store_layout(layout);
+        });
+    });
+    g.on_drop_profile(|id, y| {
+        ctl(|c| {
+            use slint::Model;
+            let rows = c.win.global::<App>().get_side_rows();
+            let mut top = 0.;
+            for row in rows.iter() {
+                let bottom = top + row.height as f32;
+                if y >= top && y < bottom {
+                    c.place(&id, &row.workspace, &row.id, y >= top + 17.);
+                    break;
+                }
+                top = bottom;
+            }
+        });
+    });
     g.on_move_profile(|id, by| {
         ctl(|c| {
             let Some(s) = c.snap.clone() else { return };
-            let Some(p) = s.profile(&id) else { return };
-            let same: Vec<String> = s.profiles.iter().filter(|x| x.p.provider == p.p.provider).map(|x| x.p.id.clone()).collect();
-            let Some(i) = same.iter().position(|x| *x == p.p.id) else { return };
-            let j = i as i32 + by;
-            if j < 0 || j >= same.len() as i32 {
-                return;
+            for (_, list) in c.sections(&s) {
+                if let Some(i) = list.iter().position(|p| p.p.id == id.as_str()) {
+                    if let Some(other) = list.get((i as i32 + by) as usize) {
+                        let group = c.layout.group(&id).to_owned();
+                        c.place(&id, &group, &other.p.id, by > 0);
+                    }
+                    break;
+                }
             }
-            let other = same[j as usize].clone();
-            let mut ids: Vec<String> = s.profiles.iter().map(|x| x.p.id.clone()).collect();
-            let a = ids.iter().position(|x| *x == p.p.id).unwrap();
-            let b = ids.iter().position(|x| *x == other).unwrap();
-            ids.swap(a, b);
-            c.act("", move |l| l.reorder(&ids), None);
         });
     });
     g.on_set_shortcut(|id, on| {
@@ -2182,6 +2494,54 @@ fn wire(win: &AppWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_rails_end_at_the_last_sibling() {
+        let mut rows = [0, 1, 2, 3, 3, 2, 3, 1, 2, 3, 0].map(|depth| SideRow { depth, ..Default::default() });
+        connect_timeline(&mut rows);
+        assert!(rows[3].outer_rail && rows[3].inner_rail && !rows[3].last);
+        assert!(rows[4].last);
+        assert!(rows[6].outer_rail && !rows[6].inner_rail);
+        assert!(!rows[9].outer_rail && !rows[9].inner_rail && rows[9].last);
+    }
+
+    #[test]
+    fn timeline_groups_each_profile_once_by_workspace_provider_and_state() {
+        let profile = |kind, id: &str, running| {
+            let mut p = Profile::default_for(kind);
+            p.id = id.into();
+            p.isolated = true;
+            PSnap {
+                p, running, lost: false, usage: Default::default(), data_dir: String::new(), icon: None,
+                shortcut_name: String::new(),
+                shortcut: shortcuts::ShortcutState { profile_id: id.into(), path: Default::default(), exists: false, stale: false },
+            }
+        };
+        let mut snap = Snap {
+            profiles: vec![profile(ProviderKind::Claude, "a", false), profile(ProviderKind::Claude, "b", true),
+                           profile(ProviderKind::ChatGpt, "c", true)],
+            apps: ProviderKind::ALL.into_iter().map(|kind| ASnap {
+                provider: kind.into(), name: kind.display_name().into(), engine: None, install: None, icon: None,
+                routing: None, routing_wanted: false, pending: None,
+            }).collect(),
+            settings: Settings::default(), profiles_dir: String::new(), config_file: String::new(), cli: String::new(),
+        };
+        let mut layout = Layout::default();
+        let sections = sidebar_sections(&layout, &snap);
+        assert_eq!(sections.iter().map(|(h, _)| h.depth).collect::<Vec<_>>(), [0, 1, 1, 0, 1]);
+        assert!(sections[1].0.live && !sections[2].0.live);
+        assert_eq!(sections[1].1[0].p.id, "b");
+        layout.edit("", "Team");
+        layout.place("a", "Team", "", false, &[]);
+        layout.place("c", "Team", "", false, &[]);
+        snap.profiles[1].running = false;
+        let sections = sidebar_sections(&layout, &snap);
+        assert_eq!(sections.iter().map(|(h, _)| h.depth).collect::<Vec<_>>(), [0, 1, 2, 1, 2, 0, 1, 2]);
+        assert_ne!(sections[1].0.provider, sections[6].0.provider);
+        let leaves: Vec<_> = sections.iter().flat_map(|(h, list)| list.iter()
+            .map(move |p| (h.workspace.as_str(), h.live, p.p.id.as_str()))).collect();
+        assert_eq!(leaves, [("Team", false, "a"), ("Team", true, "c"), ("", false, "b")]);
+    }
 
     #[test]
     fn env_lines() {

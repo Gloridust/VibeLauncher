@@ -1,14 +1,14 @@
 // VibeLauncher's manager window.
 
 import { Theme, Tr, Icons } from "theme.slint";
-import { Icon, IconBtn, Btn, SegOption } from "widgets.slint";
-import { App, SideRow, ProfileView, AppRow, CheckRow, ChoiceRow, ToastItem } from "state.slint";
+import { Icon, IconBtn, Btn, Spinner, SegOption } from "widgets.slint";
+import { App, SideRow, QuotaView, ProfileView, AppRow, CheckRow, ChoiceRow, ToastItem } from "state.slint";
 import { Sidebar } from "sidebar.slint";
 import { DragArea, WindowButtons } from "chrome.slint";
 import { ProfilePage, DiagnosticsPage, SettingsPage, WelcomePage } from "pages.slint";
-import { ProfileSheet, DeleteSheet, LoginSheet, RouteSheet } from "sheets.slint";
+import { ProfileSheet, WorkspaceSheet, DeleteSheet, LoginSheet, RouteSheet } from "sheets.slint";
 
-export { Theme, Tr, App, SideRow, ProfileView, AppRow, CheckRow, ChoiceRow, ToastItem, SegOption }
+export { Theme, Tr, App, SideRow, QuotaView, ProfileView, AppRow, CheckRow, ChoiceRow, ToastItem, SegOption }
 
 component MenuItem {
     in property <image> icon;
@@ -58,6 +58,31 @@ export component AppWindow inherits Window {
             if (e.text == Key.DownArrow) { App.select("next", ""); return accept; }
             if (e.text == Key.UpArrow) { App.select("prev", ""); return accept; }
             reject
+        }
+    }
+
+    if !App.loaded && App.load-error == "": Rectangle {
+        DragArea {}
+        if !Theme.mac: WindowButtons { x: parent.width - self.width - 10px; y: 12px; height: 28px; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 76px; height: 76px;
+                    Spinner { size: 76px; colorize: logo-touch.has-hover ? Theme.blue : Theme.accent; }
+                    Image {
+                        source: Icons.logo;
+                        width: logo-touch.pressed ? 28px : logo-touch.has-hover ? 40px : 34px;
+                        height: self.width;
+                        animate width { duration: 140ms; easing: ease-out; }
+                    }
+                    logo-touch := TouchArea {}
+                }
+            }
+            Text { text: "VibeLauncher"; color: Theme.text; font-size: 22px; font-weight: 600; horizontal-alignment: center; }
+            Text { text: Tr.t(Tr.lang, "workspace.loading"); color: Theme.text-2; horizontal-alignment: center; }
         }
     }
 
@@ -143,6 +168,7 @@ export component AppWindow inherits Window {
     }
 
     if App.sheet == "new" || App.sheet == "edit": ProfileSheet {}
+    if App.sheet == "workspace": WorkspaceSheet {}
     if App.sheet == "delete": DeleteSheet {}
     if App.sheet == "login": LoginSheet {}
     if App.sheet == "route": RouteSheet {}

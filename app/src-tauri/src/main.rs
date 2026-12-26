@@ -13,6 +13,8 @@
 slint::include_modules!();
 
 mod app;
+mod quota;
+mod workspaces;
 mod i18n;
 #[cfg(feature = "selftest")]
 mod selftest;

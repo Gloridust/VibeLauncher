@@ -258,6 +258,24 @@ export component ProfileSheet inherits Sheet {
     }
 }
 
+export component WorkspaceSheet inherits Sheet {
+    title: Tr.t(Tr.lang, App.ws-editing ? "workspace.edit" : "workspace.new");
+    subtitle: Tr.t(Tr.lang, "workspace.hint");
+    submit => { App.workspace-save(false); }
+    Field {
+        text <=> App.ws-name;
+        placeholder: Tr.t(Tr.lang, "sheet.name");
+        accepted => { App.workspace-save(false); }
+        init => { self.focus-input(); }
+    }
+    if App.ws-error != "": ErrorText { text: App.ws-error; }
+    Footer {
+        if App.ws-editing: Btn { kind: "danger"; text: Tr.t(Tr.lang, "workspace.remove"); clicked => { App.workspace-save(true); } }
+        Btn { text: Tr.t(Tr.lang, "action.cancel"); clicked => { App.sheet-close(); } }
+        Btn { kind: "primary"; text: Tr.t(Tr.lang, "action.save"); enabled: App.ws-name != ""; clicked => { App.workspace-save(false); } }
+    }
+}
+
 export component DeleteSheet inherits Sheet {
     title: App.del-title;
     subtitle: App.del-sub;

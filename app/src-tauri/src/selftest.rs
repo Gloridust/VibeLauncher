@@ -123,6 +123,11 @@ pub fn run(dir: PathBuf) -> std::process::ExitCode {
         if let Some(id) = &first_profile {
             g.invoke_select("profile".into(), id.as_str().into());
             shot("profile");
+            if g.get_profile().codex {
+                g.invoke_toggle_quota(id.as_str().into());
+                shot("quota");
+                g.invoke_toggle_quota(id.as_str().into());
+            }
             g.set_detail_advanced(true);
             shot("profile-advanced");
             g.set_detail_advanced(false);
@@ -197,6 +202,31 @@ fn step(t: &T, name: &str) -> Result<(), String> {
             t.wait("the Work profile in the sidebar", 20_000, |_| t.side_id("Work").is_some())?;
             t.wait("the Client A profile in the sidebar", 20_000, |_| t.side_id("Client A").is_some())
         }
+        "toggle quotas" => {
+            use slint::Model;
+            let id = t.side_id("Client A").ok_or("missing Client A")?;
+            g.invoke_toggle_quota(id.as_str().into());
+            t.wait("expanded quota", 2000, |g| g.get_side_rows().iter().any(|r| r.id == id.as_str() && r.expanded))?;
+            g.invoke_toggle_quota(id.into());
+            t.wait("collapsed quota", 2000, |g| !g.get_side_rows().iter().any(|r| r.expanded))
+        }
+        "group a profile" => {
+            use slint::Model;
+            let id = t.side_id("Work").ok_or("missing Work")?;
+            g.invoke_workspace_edit("".into());
+            g.set_ws_name("Team".into());
+            g.invoke_workspace_save(false);
+            let offset: i32 = g.get_side_rows().iter().take_while(|r| r.workspace != "Team").map(|r| r.height).sum();
+            g.invoke_drop_profile(id.as_str().into(), offset as f32 + 20.);
+            t.wait("Work in Team", 2000, |g| g.get_side_rows().iter().any(|r| r.id == id.as_str() && r.workspace == "Team"))?;
+            g.invoke_workspace_edit("Team".into());
+            g.set_ws_name("Studio".into());
+            g.invoke_workspace_save(false);
+            t.wait("renamed workspace", 2000, |g| g.get_side_rows().iter().any(|r| r.id == id.as_str() && r.workspace == "Studio"))?;
+            g.invoke_workspace_edit("Studio".into());
+            g.invoke_workspace_save(true);
+            t.wait("ungrouped Work", 2000, |g| g.get_side_rows().iter().any(|r| r.id == id.as_str() && r.workspace.is_empty()))
+        }
         "create a profile" => {
             g.invoke_new_profile("".into());
             t.wait("the new-profile sheet", 5_000, |g| g.get_sheet() == "new")?;
@@ -209,11 +239,21 @@ fn step(t: &T, name: &str) -> Result<(), String> {
         }
         "open it" => {
             g.invoke_launch(g.get_profile().id);
-            t.wait("it to be running", 20_000, |g| g.get_profile().running)
+            if g.get_opening() != g.get_profile().id {
+                return Err("missing launch indicator".into());
+            }
+            use slint::Model;
+            t.wait("it to be running", 20_000, |g| {
+                let rows = g.get_side_rows();
+                let matches: Vec<_> = rows.iter().filter(|r| r.id == g.get_profile().id).collect();
+                g.get_profile().running && g.get_opening().is_empty()
+                    && matches.len() == 1 && matches[0].live
+            })
         }
         "quit it" => {
             g.invoke_quit(g.get_profile().id);
-            t.wait("it to stop", 30_000, |g| !g.get_profile().running)
+            use slint::Model;
+            t.wait("it to stop", 30_000, |g| !g.get_profile().running && g.get_side_rows().iter().any(|r| !r.live && r.id == g.get_profile().id))
         }
         "sign in with a pasted link" => {
             g.invoke_sign_in(g.get_profile().id);
@@ -332,6 +372,8 @@ pub fn click_through(out: PathBuf) -> std::process::ExitCode {
     let mut ok = true;
     let steps = [
         "window shows the profiles",
+        "toggle quotas",
+        "group a profile",
         "create a profile",
         "open it",
         "quit it",
@@ -368,4 +410,46 @@ pub fn click_through(out: PathBuf) -> std::process::ExitCode {
     } else {
         std::process::ExitCode::FAILURE
     }
+}
+
+#[test]
+fn drag_account_to_empty_workspace() {
+    use crate::SideRow;
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint::{LogicalPosition, ModelRc, VecModel};
+    let (window, queue, _, _) = setup();
+    let ui = AppWindow::new().unwrap();
+    let g = ui.global::<App>();
+    g.set_loaded(true);
+    g.set_side_rows(ModelRc::new(VecModel::from(vec![
+        SideRow { header: true, height: 40, workspace: "Team".into(), label: "Team".into(), ..Default::default() },
+        SideRow { header: true, height: 40, label: "Other".into(), ..Default::default() },
+        SideRow { id: "account".into(), codex: true, height: 34, label: "Account".into(), ..Default::default() },
+    ])));
+    let dropped = Rc::new(std::cell::Cell::new(false));
+    let result = dropped.clone();
+    g.on_drop_profile(move |id, y| result.set(id == "account" && (0.0..40.0).contains(&y)));
+    ui.show().unwrap();
+    pump(&queue, Duration::from_millis(50));
+    let button = PointerEventButton::Left;
+    let y = 148.; // Default test theme uses the non-macOS title bar.
+    let position = LogicalPosition::new(90., y + 97.);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    assert!(g.get_sidebar_pressed());
+    let position = LogicalPosition::new(90., y + 22.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert!(!g.get_sidebar_pressed());
+    assert!(dropped.get());
+
+    let toggled = Rc::new(std::cell::Cell::new(false));
+    let result = toggled.clone();
+    g.on_toggle_quota(move |id| {
+        result.set(id == "account");
+        214
+    });
+    let position = LogicalPosition::new(222., y + 97.);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert!(toggled.get());
 }

@@ -1,0 +1,41 @@
+import { Theme, Tr } from "theme.slint";
+import { QuotaView } from "state.slint";
+
+component Meter inherits VerticalLayout {
+    in property <string> label;
+    in property <int> left;
+    in property <string> reset;
+    in property <bool> compact;
+    property <color> tint: left == 0 ? Theme.red : left < 20 ? #e77529 : left <= 50 ? Theme.amber : Theme.green;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 6px;
+        Text { text: root.label; font-size: root.compact ? 11px : 13px; color: Theme.text; font-weight: 500; }
+        Text {
+            text: root.left < 0 ? Tr.t(Tr.lang, "quota.unknown") : root.reset;
+            horizontal-stretch: 1; horizontal-alignment: right; overflow: elide;
+            color: Theme.text-2; font-size: root.compact ? 11px : 12px;
+        }
+        if root.left >= 0: Text { text: root.left + "%"; font-size: root.compact ? 11px : 13px; font-weight: 600; color: Theme.text; }
+    }
+    Rectangle {
+        height: root.compact ? 5px : 8px; border-radius: self.height / 2; background: Theme.line;
+        if root.left > 0: Rectangle {
+            x: 0px; width: parent.width * root.left / 100; border-radius: parent.border-radius;
+            background: root.tint;
+            animate width { duration: 180ms; easing: ease-out; }
+        }
+    }
+}
+
+export component QuotaPanel inherits VerticalLayout {
+    in property <QuotaView> quota;
+    in property <bool> compact;
+    spacing: compact ? 7px : 12px;
+    Meter { label: Tr.t(Tr.lang, "quota.hours"); left: root.quota.short-left; reset: root.quota.short-time + (root.compact ? "" : " · " + root.quota.short-reset); compact: root.compact; }
+    Meter { label: Tr.t(Tr.lang, "quota.weekly"); left: root.quota.week-left; reset: root.quota.week-time + (root.compact ? "" : " · " + root.quota.week-reset); compact: root.compact; }
+    Text {
+        text: root.quota.updated == "" ? Tr.t(Tr.lang, "quota.missing") : Tr.t(Tr.lang, "quota.updated") + " · " + root.quota.updated;
+        color: Theme.text-2; font-size: root.compact ? 11px : 12px; overflow: elide;
+    }
+}

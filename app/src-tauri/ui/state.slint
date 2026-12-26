@@ -3,7 +3,28 @@
 
 import { SegOption } from "widgets.slint";
 
+export struct QuotaView {
+    short-left: int,
+    week-left: int,
+    short-time: string,
+    week-time: string,
+    updated: string,
+    short-reset: string,
+    week-reset: string,
+}
+
 export struct SideRow {
+    workspace: string,
+    height: int,
+    codex: bool,
+    live: bool,
+    status: bool,
+    depth: int,
+    last: bool,
+    outer-rail: bool,
+    inner-rail: bool,
+    expanded: bool,
+    quota: QuotaView,
     header: bool,
     provider: string,
     label: string,
@@ -12,12 +33,12 @@ export struct SideRow {
     id: string,
     icon: image,
     color: color,
-    running: bool,
-    lost: bool,
     pending: bool,
 }
 
 export struct ProfileView {
+    codex: bool,
+    quota: QuotaView,
     id: string,
     name: string,
     provider: string,
@@ -99,6 +120,15 @@ export global App {
     // "welcome" | "profile" | "diagnostics" | "settings"
     in property <string> page: "welcome";
     in property <[SideRow]> side-rows;
+    in-out property <bool> sidebar-pressed;
+    in-out property <string> ws-name;
+    in property <bool> ws-editing;
+    in property <string> ws-error;
+    in property <string> opening;
+    callback workspace-edit(string);
+    callback workspace-save(bool);
+    callback toggle-quota(string) -> int;
+    callback drop-profile(string, float);
     in property <int> issues;
     in property <bool> issues-red;
     in property <bool> update-badge;

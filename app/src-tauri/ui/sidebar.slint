@@ -1,7 +1,43 @@
+import { QuotaPanel } from "quota.slint";
 import { Theme, Tr, Icons } from "theme.slint";
-import { Icon, Dot, ProfileIcon } from "widgets.slint";
+import { Icon, IconBtn, ProfileIcon, Spinner } from "widgets.slint";
 import { App } from "state.slint";
 import { DragArea } from "chrome.slint";
+
+component QuotaDot inherits Rectangle {
+    in property <int> left;
+    in property <string> label;
+    in property <string> countdown;
+    property <color> tint: left < 0 ? Theme.text-3 : left == 0 ? Theme.red : left < 20 ? #e77529 : left <= 50 ? Theme.amber : Theme.green;
+    property <string> info: label + " · " + (left < 0 ? Tr.t(Tr.lang, "quota.missing") : left + "% " + Tr.t(Tr.lang, "quota.resets") + " " + countdown);
+    width: 16px; height: 26px;
+    accessible-role: text;
+    accessible-label: info;
+    Rectangle { width: 8px; height: 8px; border-radius: 4px; border-width: 1px; border-color: root.tint; background: root.left < 0 ? transparent : root.tint; }
+    Tooltip { text: @markdown("\{root.info}"); }
+}
+
+// The spine follows the full row height, including an expanded quota panel.
+component TimelineBranch inherits Rectangle {
+    in property <bool> last;
+    in property <bool> selected;
+    width: 24px;
+    Rectangle {
+        x: 13px; y: 0px; width: 2px; height: root.last ? 17px : parent.height;
+        background: Theme.text-3; opacity: 0.32;
+    }
+    Rectangle {
+        x: 14px; y: 16px; width: 10px; height: 2px;
+        background: root.selected ? Theme.accent : Theme.text-3;
+        opacity: root.selected ? 1 : 0.32;
+    }
+    Rectangle {
+        x: 10px; y: 13px; width: 8px; height: 8px;
+        border-radius: 2px; border-width: 1px;
+        border-color: root.selected ? Theme.accent : Theme.text-3;
+        background: root.selected ? Theme.accent : Theme.sidebar;
+    }
+}
 
 component NavItem {
     in property <image> icon;
@@ -36,8 +72,25 @@ component NavItem {
 }
 
 export component Sidebar inherits Rectangle {
+    function toggle-quota(id: string) {
+        let bottom = App.toggle-quota(id) * 1px;
+        if (bottom > 0px) {
+            scroll.content-y = min(0px, clamp(scroll.content-y, 134px - bottom, scroll.height - bottom));
+        }
+    }
+    property <string> dragging;
+    property <length> drag-y: -1px;
+    property <length> target: drag-y - scroll.content-y;
     width: 248px;
     background: Theme.sidebar;
+    Timer {
+        interval: 30ms;
+        running: root.dragging != "";
+        triggered => {
+            if (root.drag-y < 24px) { scroll.content-y = min(0px, scroll.content-y + 8px); }
+            if (root.drag-y > scroll.height - 24px) { scroll.content-y = max(min(0px, scroll.height - scroll.content-height), scroll.content-y - 8px); }
+        }
+    }
     Rectangle { x: parent.width - 1px; width: 1px; background: Theme.sidebar-border; }
     VerticalLayout {
         padding-left: 10px;
@@ -69,44 +122,122 @@ export component Sidebar inherits Rectangle {
             count-bg: App.issues-red ? Theme.red : Theme.amber;
             clicked => { App.select("diagnostics", ""); }
         }
-        Flickable {
+        NavItem {
+            icon: Icons.folder-open;
+            label: Tr.t(Tr.lang, "workspace.new");
+            clicked => { App.workspace-edit(""); }
+        }
+        scroll := Flickable {
+            interactive: !App.sidebar-pressed;
             vertical-stretch: 1;
             content-height: list.preferred-height;
             list := VerticalLayout {
                 alignment: start;
-                for r in App.side-rows: Rectangle {
-                    height: r.header ? 40px : 34px;
+                for r in App.side-rows: row := Rectangle {
+                    height: r.height * 1px;
+                    property <bool> selected: App.page == "profile" && App.profile.id == r.id;
+                    property <length> indent: max(0, r.depth - 1) * 14px;
+                    if r.outer-rail: Rectangle { x: 13px; y: 0px; width: 2px; height: row.height; background: Theme.text-3; opacity: 0.32; }
+                    if r.inner-rail: Rectangle { x: 27px; y: 0px; width: 2px; height: row.height; background: Theme.text-3; opacity: 0.32; }
+                    if r.header && r.depth > 0: Rectangle {
+                        x: row.indent + 13px; y: 0px; width: 2px; height: r.last ? 14px : row.height;
+                        background: Theme.text-3; opacity: 0.32;
+                    }
+                    if r.header && r.depth > 0: Rectangle {
+                        x: row.indent + 15px; y: 12px; width: 7px; height: 2px;
+                        background: Theme.text-3; opacity: 0.32;
+                    }
+                    if !r.header: TimelineBranch {
+                        x: row.indent; y: 0px; height: row.height;
+                        last: r.last;
+                        selected: row.selected;
+                    }
+                    property <bool> over: root.dragging != "" && root.target >= self.y && root.target < self.y + self.height;
+                    if row.over && r.header: Rectangle { background: Theme.selected; border-radius: 8px; }
+                    if row.over && !r.header && root.dragging != r.id: Rectangle {
+                        y: root.target < row.y + 17px ? 0px : parent.height - 2px;
+                        height: 2px;
+                        background: Theme.accent;
+                    }
                     if r.header: Rectangle {
-                        y: 14px;
+                        y: r.depth == 0 ? 14px : 1px;
                         height: 24px;
                         Rectangle { border-radius: 6px; background: hta.has-hover ? Theme.hover : transparent; }
                         HorizontalLayout {
                             cross-axis-alignment: center;
-                            padding-left: 8px;
-                            padding-right: 8px;
+                            padding-left: 8px + r.depth * 14px;
+                            padding-right: r.depth == 0 && r.workspace != "" ? 32px : 8px;
                             spacing: 4px;
-                            Text { text: r.label; color: Theme.text-3; font-size: 12px; font-weight: 500; vertical-alignment: center; }
-                            Icon { source: Icons.chevron-down; size: 12px; colorize: Theme.text-3; opacity: hta.has-hover || r.collapsed ? 1 : 0; transform-rotation: r.collapsed ? -90deg : 0deg; }
+                            Icon { source: Icons.chevron-down; size: 12px; colorize: Theme.text-2; transform-rotation: r.collapsed ? -90deg : 0deg; }
+                            Text { text: r.label; overflow: elide; color: r.live ? Theme.green : r.status ? Theme.text-2 : Theme.text; font-size: r.status ? 11px : 12px; font-weight: r.status ? 500 : 600; vertical-alignment: center; }
                             Rectangle { horizontal-stretch: 1; }
                             if r.note != "": Text { text: r.note; color: Theme.text-3; font-size: 11px; vertical-alignment: center; }
                         }
                         hta := TouchArea { clicked => { App.toggle-section(r.provider); } }
+                        if r.depth == 0 && r.workspace != "": IconBtn {
+                            x: parent.width - 24px; size: 24px; icon: Icons.pencil;
+                            label: Tr.t(Tr.lang, "workspace.edit");
+                            clicked => { App.workspace-edit(r.workspace); }
+                        }
+                    }
+                    if r.expanded: Rectangle {
+                        x: 24px; width: parent.width - 24px; y: 34px; height: 98px; border-radius: 8px; background: Theme.card;
+                        QuotaPanel { quota: r.quota; compact: true; padding: 10px; }
                     }
                     if !r.header: Rectangle {
-                        Rectangle { border-radius: 8px; background: App.page == "profile" && App.profile.id == r.id ? Theme.selected : pta.has-hover ? Theme.hover : transparent; }
+                        y: 0px; height: 34px;
+                        opacity: root.dragging == r.id ? 0.45 : 1;
+                        Rectangle { x: row.indent + 24px; width: parent.width - self.x; border-radius: 8px; background: row.selected ? Theme.selected : pta.has-hover ? Theme.hover : transparent; }
                         HorizontalLayout {
                             cross-axis-alignment: center;
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 10px;
-                            ProfileIcon { icon: r.icon; color: r.color; size: 20px; }
+                            padding-left: row.indent + 29px;
+                            padding-right: r.codex ? 60px : 8px;
+                            spacing: 6px;
+                            if App.opening == r.id: Spinner { size: 20px; colorize: Theme.accent; }
+                            if App.opening != r.id: ProfileIcon { icon: r.icon; color: r.color; size: 20px; }
                             Text { text: r.label; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                            if r.pending: Icon { source: Icons.key-round; size: 14px; colorize: Theme.text-3; }
-                            if r.running: Dot { amber: r.lost; }
+                            if !r.codex && r.pending: Icon { source: Icons.key-round; size: 14px; colorize: Theme.text-3; }
                         }
                         pta := TouchArea {
-                            clicked => { App.select("profile", r.id); }
-                            double-clicked => { App.launch(r.id); }
+                            property <bool> dragged;
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                    self.dragged = false;
+                                    App.sidebar-pressed = true;
+                                }
+                                if (e.kind == PointerEventKind.cancel || (e.kind == PointerEventKind.up && e.button == PointerEventButton.left)) {
+                                    App.sidebar-pressed = false;
+                                    root.dragging = "";
+                                    if (self.dragged && e.kind == PointerEventKind.up && self.mouse-x >= 0px && self.mouse-x < self.width
+                                        && root.drag-y >= 0px && root.drag-y < scroll.height) {
+                                        App.drop-profile(r.id, root.target / 1px);
+                                    }
+                                }
+                            }
+                            moved => {
+                                if (self.pressed && App.sidebar-pressed && (self.dragged || abs(self.mouse-y - self.pressed-y) > 5px)) {
+                                    self.dragged = true;
+                                    root.dragging = r.id;
+                                    root.drag-y = row.y + scroll.content-y + self.mouse-y;
+                                }
+                            }
+                            clicked => { if (!self.dragged) { App.select("profile", r.id); } }
+                            double-clicked => { if (!self.dragged) { App.launch(r.id); } }
+                        }
+                        if r.codex: HorizontalLayout {
+                            cross-axis-alignment: center;
+                            x: parent.width - 57px; y: 4px; width: 49px; height: 26px; spacing: 1px;
+                            QuotaDot { label: Tr.t(Tr.lang, "quota.hours"); left: r.quota.short-left; countdown: r.quota.short-time; }
+                            QuotaDot { label: Tr.t(Tr.lang, "quota.weekly"); left: r.quota.week-left; countdown: r.quota.week-time; }
+                            Icon { source: Icons.chevron-down; size: 13px; colorize: Theme.text-2; transform-rotation: r.expanded ? 180deg : 0deg; }
+                        }
+                        if r.codex: TouchArea {
+                            x: parent.width - 58px; width: 56px; height: parent.height;
+                            mouse-cursor: pointer;
+                            accessible-role: button;
+                            accessible-label: Tr.t(Tr.lang, "quota.title") + " · " + r.label;
+                            accessible-action-default => { root.toggle-quota(r.id); }
+                            clicked => { root.toggle-quota(r.id); }
                         }
                     }
                 }

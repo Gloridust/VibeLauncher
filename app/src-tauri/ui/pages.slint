@@ -1,3 +1,4 @@
+import { QuotaPanel } from "quota.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Tr, Icons } from "theme.slint";
 import { Icon, Btn, Switch, Segmented, Card, Row, SectionTitle, Hint, Dot, Pill, Banner, Disclosure, ProfileIcon, Spinner } from "widgets.slint";
@@ -110,7 +111,7 @@ export component ProfilePage inherits Page {
                 }
                 if App.profile.running: Pill {
                     kind: App.profile.lost ? "amber" : "green";
-                    dot: true;
+                    dot: App.profile.lost;
                     text: App.profile.lost ? Tr.t(Tr.lang, "status.lost") : Tr.t(Tr.lang, "status.running");
                 }
                 if !App.profile.running && App.profile.pending: Pill { kind: "amber"; key: true; text: Tr.t(Tr.lang, "status.signingIn"); }
@@ -132,20 +133,32 @@ export component ProfilePage inherits Page {
                 text: Tr.t(Tr.lang, "action.signIn");
                 icon: Icons.key-round; has-icon: true;
                 kind: App.profile.first-run ? "primary" : "";
-                enabled: App.profile.app-installed && App.busy == "";
+                enabled: App.profile.app-installed && App.busy == "" && App.opening == "";
                 clicked => { App.sign-in(App.profile.id); }
             }
             Btn {
-                text: App.profile.running ? Tr.t(Tr.lang, "action.focus") : Tr.t(Tr.lang, "action.open");
+                text: App.opening == App.profile.id ? Tr.t(Tr.lang, "workspace.opening") : App.profile.running ? Tr.t(Tr.lang, "action.focus") : Tr.t(Tr.lang, "action.open");
                 icon: Icons.play; has-icon: true;
                 kind: App.profile.first-run && App.profile.can-sign-in ? "" : "primary";
-                enabled: App.profile.app-installed && App.busy == "";
-                busy: App.busy == "open";
+                enabled: App.profile.app-installed && App.busy == "" && App.opening == "";
+                busy: App.opening == App.profile.id || App.busy == "open";
                 clicked => { App.launch(App.profile.id); }
             }
         }
     }
 
+    if App.profile.codex: VerticalLayout {
+        property <bool> expanded;
+        Gap {}
+        Disclosure {
+            text: Tr.t(Tr.lang, "quota.title");
+            open: expanded;
+            toggled => { expanded = !expanded; }
+        }
+        if expanded: Card {
+            QuotaPanel { quota: App.profile.quota; padding: 16px; }
+        }
+    }
     if !App.profile.app-installed: VerticalLayout {
         Gap {}
         Banner {
@@ -215,6 +228,19 @@ export component ProfilePage inherits Page {
             ValueRow { label: Tr.t(Tr.lang, "detail.size"); value: App.profile.size; }
             ShortcutRow {}
             ValueRow { label: Tr.t(Tr.lang, "detail.lastOpened"); value: App.profile.last-opened; }
+            Row {
+                RowLayout {
+                    TitleSub { sub: Tr.t(Tr.lang, "detail.deleteHint"); }
+                    Btn {
+                        size: "sm";
+                        kind: "danger";
+                        icon: Icons.trash; has-icon: true;
+                        text: Tr.t(Tr.lang, "action.delete");
+                        enabled: App.busy == "";
+                        clicked => { App.delete(App.profile.id); }
+                    }
+                }
+            }
         }
     }
     if App.profile.isolated: VerticalLayout {

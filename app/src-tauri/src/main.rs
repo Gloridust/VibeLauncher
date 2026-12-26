@@ -1,9 +1,7 @@
 //! `vibelauncher-gui` — VibeLauncher's manager window.
 //!
-//! It isn't resident: no tray, no background service. Shortcuts and link
-//! handlers run the small `vibelauncher` command instead, and this window
-//! exits when it is closed. When run with one of that command's arguments
-//! (as the AppImage is, from its shortcuts) it behaves exactly like it.
+//! On Linux the manager can stay in the tray for quota alerts. Shortcuts
+//! and link handlers still use the small command without starting a tray.
 //!
 //! The window is drawn with Slint's software renderer: no GPU, no WebKit, so
 //! graphics drivers can't leave it garbled or see-through.
@@ -13,14 +11,18 @@
 slint::include_modules!();
 
 mod app;
+#[cfg(target_os = "linux")]
+mod autostart;
 mod cleanup;
-mod quota;
-mod workspaces;
 mod i18n;
+mod quota;
 #[cfg(feature = "selftest")]
 mod selftest;
 mod single;
+#[cfg(target_os = "linux")]
+mod tray;
 mod update;
+mod workspaces;
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,7 +69,19 @@ fn main() -> std::process::ExitCode {
     if let Some(l) = listener {
         single::serve(l, app::on_second_start);
     }
-    if let Err(e) = win.run() {
+    #[cfg(target_os = "linux")]
+    let result = (|| {
+        if !autostart::requested(&args) {
+            win.show()?;
+        }
+        if !args.iter().any(|arg| arg == "--choose-route") {
+            tray::start(autostart::requested(&args));
+        }
+        slint::run_event_loop_until_quit()
+    })();
+    #[cfg(not(target_os = "linux"))]
+    let result = win.run();
+    if let Err(e) = result {
         eprintln!("VibeLauncher: {e}");
         return std::process::ExitCode::FAILURE;
     }

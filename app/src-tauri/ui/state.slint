@@ -157,6 +157,9 @@ export global App {
     in property <string> theme;
     in property <string> apps-busy;
     in property <int> stagger;
+    in property <bool> autostart-supported;
+    in property <bool> autostart;
+    callback toggle-autostart(bool);
     in property <bool> check-updates;
     in property <bool> beta-updates;
     in property <string> cli;

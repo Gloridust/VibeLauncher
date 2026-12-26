@@ -454,6 +454,40 @@ fn drag_account_to_empty_workspace() {
     assert!(toggled.get());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a StatusNotifierWatcher and an isolated VIBELAUNCHER_HOME"]
+fn close_to_tray_and_reopen() {
+    use slint::platform::WindowEvent;
+    assert!(std::env::var_os("VIBELAUNCHER_HOME").is_some());
+    let (window, queue, _, _) = setup();
+    let ui = AppWindow::new().unwrap();
+    let startup = vec![crate::autostart::FLAG.to_string()];
+    crate::app::install(&ui, &startup);
+    crate::tray::start(true);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !crate::tray::available() && Instant::now() < until {
+        pump(&queue, Duration::from_millis(50));
+    }
+    assert!(crate::tray::available());
+    crate::app::on_second_start(startup);
+    pump(&queue, Duration::from_millis(150));
+    assert!(!ui.window().is_visible());
+    crate::app::on_second_start(vec![]);
+    pump(&queue, Duration::from_millis(150));
+    assert!(ui.window().is_visible());
+    ui.global::<App>().invoke_win_close();
+    assert!(!ui.window().is_visible());
+    crate::app::on_second_start(vec![]);
+    pump(&queue, Duration::from_millis(150));
+    assert!(ui.window().is_visible());
+    window.dispatch_event(WindowEvent::CloseRequested);
+    assert!(!ui.window().is_visible());
+    crate::app::restore_if_hidden();
+    pump(&queue, Duration::from_millis(150));
+    assert!(ui.window().is_visible());
+}
+
 #[test]
 #[ignore = "requires an empty temporary VIBELAUNCHER_HOME"]
 fn clean_isolated_codex_from_profile() {

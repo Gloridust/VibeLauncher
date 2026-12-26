@@ -424,6 +424,16 @@ export component SettingsPage inherits Page {
                     }
                 }
             }
+            if App.autostart-supported: Row {
+                RowLayout {
+                    TitleSub { title: Tr.t(Tr.lang, "settings.autostart"); sub: Tr.t(Tr.lang, "settings.autostartHint"); }
+                    Switch {
+                        on: App.autostart;
+                        label: Tr.t(Tr.lang, "settings.autostart");
+                        toggled(v) => { App.toggle-autostart(v); }
+                    }
+                }
+            }
         }
     }
 

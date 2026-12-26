@@ -1476,7 +1476,13 @@ impl Ctl {
         let Some(base) = self.pending_settings.clone().or_else(|| self.snap.as_ref().map(|s| s.settings.clone())) else { return };
         let mut next = base;
         change(&mut next);
+        #[cfg(target_os = "linux")]
+        let old_language = i18n::lang();
         i18n::set_language(&next.language);
+        #[cfg(target_os = "linux")]
+        if old_language != i18n::lang() {
+            crate::tray::refresh_menu();
+        }
         // Show the change right away; the refresh after the save confirms it.
         self.pending_settings = Some(next.clone());
         self.saves += 1;
@@ -1727,6 +1733,10 @@ impl Ctl {
                 self.load_size(id.clone());
             }
         }
+        #[cfg(target_os = "linux")]
+        if view == View::Settings {
+            self.win.global::<App>().set_autostart(crate::autostart::enabled());
+        }
         if view == View::Diagnostics {
             self.load_log();
         }
@@ -1944,8 +1954,33 @@ pub fn force_theme(mode: &str) {
     });
 }
 
+#[cfg(target_os = "linux")]
+pub fn restore_if_hidden() {
+    later(|c| {
+        if !c.win.window().is_visible() {
+            c.bring_to_front();
+        }
+    });
+}
+
+fn close_manager() {
+    #[cfg(target_os = "linux")]
+    if crate::tray::available() {
+        ctl(|c| {
+            if c.win.hide().is_ok() {
+                // Some compositors never deliver Focused(false) after hide.
+                c.focused = false;
+            }
+        });
+        return;
+    }
+    let _ = slint::quit_event_loop();
+}
+
 /// A later start handed us its arguments.
 pub fn on_second_start(args: Vec<String>) {
+    #[cfg(target_os = "linux")]
+    if crate::autostart::requested(&args) { return }
     later(move |c| {
         if let Some(url) = route_arg(&args) {
             if c.snap.is_some() {
@@ -1960,6 +1995,11 @@ pub fn on_second_start(args: Vec<String>) {
 
 pub fn install(win: &AppWindow, args: &[String]) {
     let tx = spawn_worker();
+    #[cfg(target_os = "linux")]
+    {
+        win.global::<App>().set_autostart_supported(true);
+        win.global::<App>().set_autostart(crate::autostart::enabled());
+    }
     let opened_for_route = route_arg(args).is_some();
     // Before the first snapshot: the window shows the right language and
     // theme from its first frame.
@@ -2005,6 +2045,9 @@ pub fn install(win: &AppWindow, args: &[String]) {
         busy: String::new(),
         images: HashMap::new(),
         doctor_at: Instant::now(),
+        #[cfg(target_os = "linux")]
+        focused: !crate::autostart::requested(args),
+        #[cfg(not(target_os = "linux"))]
         focused: true,
         pending_notices: Vec::new(),
         theme_override: None,
@@ -2103,8 +2146,11 @@ fn wire(win: &AppWindow) {
     g.on_win_minimize(move || wd(&|w| w.set_minimized(true)));
     let wd = winit_do.clone();
     g.on_win_maximize(move || wd(&|w| w.set_maximized(!w.is_maximized())));
-    g.on_win_close(|| {
-        let _ = slint::quit_event_loop();
+    g.on_win_close(close_manager);
+    #[cfg(target_os = "linux")]
+    win.window().on_close_requested(|| {
+        close_manager();
+        slint::CloseRequestResponse::KeepWindowShown
     });
     g.on_select(|kind, id| {
         ctl(|c| match kind.as_str() {
@@ -2357,6 +2403,15 @@ fn wire(win: &AppWindow) {
     });
     g.on_fix(|id| {
         ctl(|c| c.apply_fix(id.to_string()));
+    });
+    #[cfg(target_os = "linux")]
+    g.on_toggle_autostart(|on| {
+        ctl(|c| {
+            if let Err(e) = crate::autostart::set(on) {
+                c.toast(format!("{} {e}", t("settings.autostartError")), true);
+            }
+            c.win.global::<App>().set_autostart(crate::autostart::enabled());
+        });
     });
     g.on_set_language(|v| {
         ctl(|c| c.save_settings(|s| s.language = v.to_string()));

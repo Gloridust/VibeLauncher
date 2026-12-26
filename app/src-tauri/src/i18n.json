@@ -1,5 +1,8 @@
 {
  "en": {
+  "settings.autostart": "Start at login",
+  "settings.autostartHint": "Start VibeLauncher in the system tray to receive quota notifications.",
+  "settings.autostartError": "Could not change the startup setting.",
   "clean.open": "Clear…",
   "clean.title": "Clear data for “{name}”?",
   "clean.body": "Permanently removes local and archived chats, drafts, references and the project list for this profile, including SQLite records.",
@@ -239,6 +242,9 @@
   "app.removed": "Removed {app}"
  },
  "zh": {
+  "settings.autostart": "登录时启动",
+  "settings.autostartHint": "登录后在系统托盘中启动 VibeLauncher，接收额度恢复通知。",
+  "settings.autostartError": "无法更改启动设置。",
   "clean.open": "清理…",
   "clean.title": "清理“{name}”的数据？",
   "clean.body": "永久移除此配置中的本地和归档聊天、草稿、引用、项目列表及对应的 SQLite 记录。",
@@ -634,6 +640,9 @@
   ]
  },
  "pt": {
+  "settings.autostart": "Iniciar com o sistema",
+  "settings.autostartHint": "Ao entrar na sessão, o VibeLauncher fica na bandeja e avisa quando a cota voltar.",
+  "settings.autostartError": "Não foi possível alterar a inicialização automática.",
   "clean.open": "Limpar…",
   "clean.title": "Limpar dados de “{name}”?",
   "clean.body": "Remove permanentemente chats locais e arquivados, rascunhos, referências e a lista de projetos deste perfil, inclusive os registros no SQLite.",

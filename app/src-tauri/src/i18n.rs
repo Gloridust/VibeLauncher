@@ -1,11 +1,11 @@
-//! Interface text in English and Simplified Chinese.
+//! Interface text in English, Brazilian Portuguese and Simplified Chinese.
 //!
 //! The tables are the ones the previous (web) window used, kept as JSON.
 //! Diagnostics come from `vl-core` with a stable `code`; they are translated
 //! here, falling back to the English text the check carries.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Local, Utc};
@@ -15,41 +15,53 @@ use vl_core::doctor::Check;
 #[serde(rename_all = "camelCase")]
 struct Tables {
     en: HashMap<String, String>,
+    pt: HashMap<String, String>,
     zh: HashMap<String, String>,
     checks_en: HashMap<String, (String, String)>,
+    checks_pt: HashMap<String, (String, String)>,
     checks_zh: HashMap<String, (String, String)>,
 }
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| serde_json::from_str(include_str!("i18n.json")).expect("i18n.json"));
-static ZH: AtomicBool = AtomicBool::new(false);
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
-/// Resolve the setting ("auto" | "en" | "zh") and use it. Returns "en" or "zh".
+fn resolve(pref: &str, locale: &str) -> u8 {
+    match pref {
+        "zh" => 1,
+        "pt" | "pt-BR" => 2,
+        "en" => 0,
+        _ => match locale.split(['-', '_', '.']).next().unwrap_or("").to_ascii_lowercase().as_str() {
+            "zh" => 1,
+            "pt" => 2,
+            _ => 0,
+        },
+    }
+}
+
 pub fn set_language(pref: &str) -> &'static str {
-    let zh = match pref {
-        "zh" => true,
-        "en" => false,
-        _ => sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("zh")),
-    };
-    ZH.store(zh, Ordering::Relaxed);
+    LANGUAGE.store(resolve(pref, &sys_locale::get_locale().unwrap_or_default()), Ordering::Relaxed);
     lang()
 }
 
 pub fn lang() -> &'static str {
-    if is_zh() {
-        "zh"
-    } else {
-        "en"
+    match LANGUAGE.load(Ordering::Relaxed) {
+        1 => "zh",
+        2 => "pt",
+        _ => "en",
     }
 }
 
 pub fn is_zh() -> bool {
-    ZH.load(Ordering::Relaxed)
+    lang() == "zh"
 }
 
-/// Text for `key` in the given language ("en" | "zh").
 pub fn t_in(lang: &str, key: &str) -> String {
     let t = &*TABLES;
-    let table = if lang == "zh" { &t.zh } else { &t.en };
+    let table = match lang {
+        "zh" => &t.zh,
+        "pt" => &t.pt,
+        _ => &t.en,
+    };
     table.get(key).or_else(|| t.en.get(key)).cloned().unwrap_or_else(|| key.to_string())
 }
 
@@ -76,7 +88,11 @@ pub fn check_text(c: &Check) -> (String, String) {
         code = "updated-running";
     }
     let t = &*TABLES;
-    let table = if is_zh() { &t.checks_zh } else { &t.checks_en };
+    let table = match lang() {
+        "zh" => &t.checks_zh,
+        "pt" => &t.checks_pt,
+        _ => &t.checks_en,
+    };
     let Some((title, detail)) = table.get(code) else {
         return (c.title.clone(), c.detail.clone());
     };
@@ -85,35 +101,39 @@ pub fn check_text(c: &Check) -> (String, String) {
     let zh = is_zh();
     if code == "routing-ok" {
         if let Some(h) = c.params.get("handler") {
-            detail += &if zh { format!(" 当前处理程序：{h}。") } else { format!(" Current handler: {h}.") };
+            detail += &if lang() == "pt" {
+                format!(" Gerenciador atual: {h}.")
+            } else if zh {
+                format!(" 当前处理程序：{h}。")
+            } else {
+                format!(" Current handler: {h}.")
+            };
         }
         if c.params.get("experimental").map(String::as_str) == Some("true") {
-            detail += if zh { "（在这个系统上为实验性功能。）" } else { " (Experimental on this system.)" };
+            detail += if lang() == "pt" {
+                " (Experimental neste sistema.)"
+            } else if zh {
+                "（在这个系统上为实验性功能。）"
+            } else {
+                " (Experimental on this system.)"
+            };
         }
     }
     (fill(title, &params).trim().to_string(), detail)
 }
 
-pub fn relative_time(when: Option<DateTime<Utc>>) -> String {
+pub fn last_access(when: Option<DateTime<Utc>>) -> String {
     let Some(when) = when else { return t("detail.never") };
-    let s = (Utc::now() - when).num_seconds();
-    let n = |v: i64| v.to_string();
-    if s < 60 {
-        t("time.justNow")
-    } else if s < 3600 {
-        tf("time.min", &[("n", &n(s / 60))])
-    } else if s < 86400 {
-        tf("time.hour", &[("n", &n(s / 3600))])
-    } else if s < 86400 * 30 {
-        tf("time.day", &[("n", &n(s / 86400))])
-    } else {
-        let d = when.with_timezone(&Local);
-        if is_zh() {
-            d.format("%Y/%-m/%-d").to_string()
-        } else {
-            d.format("%b %-d, %Y").to_string()
-        }
-    }
+    format_access(when.with_timezone(&Local), lang())
+}
+
+fn format_access(when: DateTime<Local>, language: &str) -> String {
+    let pattern = match language {
+        "pt" => "%d/%m/%Y às %H:%M",
+        "zh" => "%Y/%m/%d %H:%M",
+        _ => "%b %-d, %Y at %H:%M",
+    };
+    when.format(pattern).to_string()
 }
 
 /// The link log is written in English by the command, each line starting
@@ -124,11 +144,33 @@ pub fn localize_log_line(line: &str) -> String {
     let mut rest = rest.trim_start().to_string();
     if is_zh() {
         rest = translate_log(&rest);
+    } else if lang() == "pt" {
+        if let Some(name) = rest.strip_prefix("login started for ") {
+            rest = format!("Login iniciado para {name}");
+        } else {
+            rest = rest.replacen("error: ", "Erro: ", 1);
+            for (en, pt) in [
+                ("→ asking the user", "→ aguardando escolha"),
+                ("(a login was started from this profile)", "(login iniciado neste perfil)"),
+                ("(it is the only one running)", "(único em execução)"),
+                ("(it was used most recently)", "(último perfil usado)"),
+                ("(no other profile applies)", "(único perfil compatível)"),
+                ("(chosen by you)", "(escolhido por você)"),
+                ("(pasted)", "(colado)"),
+            ] {
+                if let Some(head) = rest.strip_suffix(en) {
+                    rest = format!("{head}{pt}");
+                    break;
+                }
+            }
+        }
     }
     let local = when.with_timezone(&Local);
     let time = local.format("%H:%M:%S").to_string();
     let when = if local.date_naive() == Local::now().date_naive() {
         time
+    } else if lang() == "pt" {
+        format!("{} {time}", local.format("%d/%m"))
     } else if is_zh() {
         format!("{} {time}", local.format("%-m月%-d日"))
     } else {
@@ -182,12 +224,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_languages_have_every_key() {
+    fn last_access_includes_local_date_and_time() {
+        use chrono::TimeZone;
+        let when = Local.with_ymd_and_hms(2026, 12, 26, 9, 5, 0).unwrap();
+        assert_eq!(format_access(when, "pt"), "26/12/2026 às 09:05");
+        assert_eq!(format_access(when, "en"), "Dec 26, 2026 at 09:05");
+        assert_eq!(format_access(when, "zh"), "2026/12/26 09:05");
+        assert!(["Nunca", "Never", "从未"].contains(&last_access(None).as_str()));
+    }
+
+    #[test]
+    fn resolves_portuguese() {
+        assert_eq!(resolve("auto", "pt_BR.UTF-8"), 2);
+        assert_eq!(resolve("auto", "pt-BR"), 2);
+        assert_eq!(resolve("en", "pt-BR"), 0);
+        assert_eq!(t_in("pt", "nav.new"), "Novo perfil");
+    }
+
+    #[test]
+    fn all_languages_have_every_key() {
         let t = &*TABLES;
         for k in t.en.keys() {
+            assert!(t.pt.contains_key(k), "pt is missing {k}");
             assert!(t.zh.contains_key(k), "zh is missing {k}");
         }
         for k in t.checks_en.keys() {
+            assert!(t.checks_pt.contains_key(k), "pt checks are missing {k}");
             assert!(t.checks_zh.contains_key(k), "zh checks are missing {k}");
         }
     }

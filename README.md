@@ -49,7 +49,7 @@ Official updates keep working exactly as before.
   itself after an update without its profile, and fixes them in one click.
 - **Light by design** — a tiny launcher and a native window that only runs while you use it.
   Nothing stays in the background.
-- **Feels at home** — light and dark themes, English and Chinese, on all three systems.
+- **Feels at home** — light and dark themes, English, Brazilian Portuguese and Chinese on all three systems.
 - **One-click updates** — when a new version of VibeLauncher is out, update and restart from
   Settings. Every update is signed and checked before it is installed.
 

@@ -366,6 +366,7 @@ export component SettingsPage inherits Page {
                         options: [
                             { value: "auto", label: Tr.t(Tr.lang, "settings.auto") },
                             { value: "en", label: "English" },
+                            { value: "pt", label: "Português" },
                             { value: "zh", label: "简体中文" },
                         ];
                         chosen(v) => { App.set-language(v); }

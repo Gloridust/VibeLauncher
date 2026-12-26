@@ -580,7 +580,7 @@ impl Ctl {
             shortcut: p.p.shortcut,
             shortcut_hint: tf(&format!("detail.shortcutHint.{platform}"), &[("name", &p.shortcut_name)]).into(),
             shortcut_broken: p.p.shortcut && (!p.shortcut.exists || p.shortcut.stale),
-            last_opened: i18n::relative_time(p.p.last_launched_at).into(),
+            last_opened: i18n::last_access(p.p.last_launched_at).into(),
             env_text: p.p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n").into(),
             args_text: p.p.extra_args.join(" ").into(),
             can_move_up: pos > 0,
@@ -807,7 +807,7 @@ impl Ctl {
                         sub: if p.running {
                             t("status.running")
                         } else {
-                            format!("{} · {}", t("detail.lastOpened"), i18n::relative_time(p.p.last_launched_at))
+                            format!("{} · {}", t("detail.lastOpened"), i18n::last_access(p.p.last_launched_at))
                         }
                         .into(),
                     })

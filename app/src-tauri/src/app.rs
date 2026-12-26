@@ -343,6 +343,7 @@ enum Sheet {
     New { provider: AppId },
     Edit { id: String },
     Workspace(String),
+    Clean(Box<Profile>),
     Delete { id: String },
     Login { id: String, phase: LoginPhase, deadline: Instant },
     Route(RouteReq),
@@ -946,6 +947,7 @@ impl Ctl {
                 Sheet::Workspace(_) => "workspace",
                 Sheet::New { .. } => "new",
                 Sheet::Edit { .. } => "edit",
+                Sheet::Clean(_) => "clean",
                 Sheet::Delete { .. } => "delete",
                 Sheet::Login { .. } => "login",
                 Sheet::Route(_) => "route",
@@ -953,6 +955,9 @@ impl Ctl {
             .into(),
         );
         match sheet {
+            Sheet::Clean(profile) => {
+                g.set_clean_running(s.profile(&profile.id).is_none_or(|p| p.running));
+            }
             Sheet::New { provider } => self.render_profile_sheet(s, None, &provider),
             Sheet::Edit { id } => {
                 if let Some(p) = s.profile(&id) {
@@ -1212,6 +1217,42 @@ impl Ctl {
         );
     }
 
+    fn open_clean(&mut self, id: &str) {
+        let Some(p) = self.snap.as_ref().and_then(|s| s.profile(id)) else { return };
+        if !p.p.isolated || p.p.provider.builtin() != Some(ProviderKind::ChatGpt) { return }
+        let g = self.win.global::<App>();
+        g.set_clean_title(tf("clean.title", &[("name", &p.p.name)]).into());
+        g.set_clean_error("".into());
+        self.sheet = Sheet::Clean(Box::new(p.p.clone()));
+        self.render();
+    }
+
+    fn confirm_clean(&mut self) {
+        let Sheet::Clean(profile) = self.sheet.clone() else { return };
+        let g = self.win.global::<App>();
+        if g.get_clean_busy() || g.get_clean_running() { return }
+        g.set_clean_busy(true);
+        g.set_clean_error("".into());
+        let id = profile.id.clone();
+        self.work(
+            move |w| w.with(|launcher| crate::cleanup::run(launcher, &profile)),
+            move |c, result| {
+                let g = c.win.global::<App>();
+                g.set_clean_busy(false);
+                match result {
+                    Ok(()) => {
+                        c.sheet = Sheet::None;
+                        c.toast(t("clean.done"), false);
+                    }
+                    Err(error) => g.set_clean_error(error.into()),
+                }
+                c.load_size(id);
+                c.refresh();
+                c.render();
+            },
+        );
+    }
+
     fn open_delete(&mut self, id: String) {
         let Some(s) = self.snap.clone() else { return };
         let Some(p) = s.profile(&id) else { return };
@@ -1417,6 +1458,7 @@ impl Ctl {
     }
 
     fn close_sheet(&mut self) {
+        if self.win.global::<App>().get_clean_busy() { return }
         let was_route = matches!(self.sheet, Sheet::Route(_));
         self.sheet = Sheet::None;
         self.render();
@@ -2184,6 +2226,8 @@ fn wire(win: &AppWindow) {
     g.on_edit(|id| {
         ctl(|c| c.open_profile_sheet(Some(id.to_string()), None));
     });
+    g.on_clean(|id| { ctl(|c| c.open_clean(&id)); });
+    g.on_clean_confirm(|| { ctl(|c| c.confirm_clean()); });
     g.on_delete(|id| {
         ctl(|c| c.open_delete(id.to_string()));
     });

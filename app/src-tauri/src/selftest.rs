@@ -453,3 +453,48 @@ fn drag_account_to_empty_workspace() {
     window.dispatch_event(WindowEvent::PointerReleased { position, button });
     assert!(toggled.get());
 }
+
+#[test]
+#[ignore = "requires an empty temporary VIBELAUNCHER_HOME"]
+fn clean_isolated_codex_from_profile() {
+    use vl_core::{Launcher, Profile, ProviderKind};
+    let root = PathBuf::from(std::env::var_os("VIBELAUNCHER_HOME").expect("temporary profile root"));
+    assert!(root.is_absolute() && root.read_dir().unwrap().next().is_none());
+    let mut launcher = Launcher::open().unwrap();
+    assert_eq!(launcher.paths.profiles_dir, root.join("profiles"));
+    let mut p = Profile::default_for(ProviderKind::ChatGpt);
+    p.id = "cleanup-test".into();
+    p.name = "Teste local".into();
+    p.isolated = true;
+    let home = p.data_root(&launcher.paths).join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("auth.json"), "keep").unwrap();
+    std::fs::write(home.join("history.jsonl"), "example").unwrap();
+    launcher.config.profiles.push(p.clone());
+    launcher.config.settings.language = "pt".into();
+    launcher.config.settings.onboarded = true;
+    launcher.config.settings.check_updates = false;
+    launcher.save().unwrap();
+    let (window, queue, w, h) = setup();
+    let ui = AppWindow::new().unwrap();
+    crate::app::install(&ui, &[]);
+    ui.show().unwrap();
+    let t = T { ui: &ui, queue: &queue };
+    t.wait("loaded", 8000, |g| g.get_loaded()).unwrap();
+    let g = t.app();
+    g.invoke_select("profile".into(), p.id.as_str().into());
+    g.invoke_clean(p.id.as_str().into());
+    assert_eq!(g.get_sheet(), "clean");
+    pump(&queue, Duration::from_millis(100));
+    save(&window, w, h, root.join("clean.png"));
+    g.invoke_sheet_close();
+    assert!(home.join("history.jsonl").exists());
+    g.invoke_clean(p.id.as_str().into());
+    g.invoke_clean_confirm();
+    t.wait("cleanup finished", 8000, |g| !g.get_clean_busy()).unwrap();
+    assert_eq!(g.get_clean_error(), "");
+    assert_eq!(g.get_sheet(), "");
+    assert!(!home.join("history.jsonl").exists());
+    assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), "keep");
+    assert_eq!(g.get_profile().id, p.id.as_str());
+}

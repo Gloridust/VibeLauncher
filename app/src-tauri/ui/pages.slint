@@ -225,7 +225,18 @@ export component ProfilePage inherits Page {
                     Btn { size: "sm"; text: Tr.t(Tr.lang, "action.show"); clicked => { App.show-data(App.profile.id); } }
                 }
             }
-            ValueRow { label: Tr.t(Tr.lang, "detail.size"); value: App.profile.size; }
+            Row {
+                RowLayout {
+                    TitleSub { title: Tr.t(Tr.lang, "detail.size"); }
+                    Text { text: App.profile.size; color: Theme.text-2; vertical-alignment: center; }
+                    if App.profile.codex: Btn {
+                        size: "sm";
+                        text: Tr.t(Tr.lang, "clean.open");
+                        enabled: App.busy == "" && !App.clean-busy;
+                        clicked => { App.clean(App.profile.id); }
+                    }
+                }
+            }
             ShortcutRow {}
             ValueRow { label: Tr.t(Tr.lang, "detail.lastOpened"); value: App.profile.last-opened; }
             Row {

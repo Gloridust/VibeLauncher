@@ -6,7 +6,7 @@ import { App, SideRow, QuotaView, ProfileView, AppRow, CheckRow, ChoiceRow, Toas
 import { Sidebar } from "sidebar.slint";
 import { DragArea, WindowButtons } from "chrome.slint";
 import { ProfilePage, DiagnosticsPage, SettingsPage, WelcomePage } from "pages.slint";
-import { ProfileSheet, WorkspaceSheet, DeleteSheet, LoginSheet, RouteSheet } from "sheets.slint";
+import { ProfileSheet, WorkspaceSheet, CleanSheet, DeleteSheet, LoginSheet, RouteSheet } from "sheets.slint";
 
 export { Theme, Tr, App, SideRow, QuotaView, ProfileView, AppRow, CheckRow, ChoiceRow, ToastItem, SegOption }
 
@@ -169,6 +169,7 @@ export component AppWindow inherits Window {
 
     if App.sheet == "new" || App.sheet == "edit": ProfileSheet {}
     if App.sheet == "workspace": WorkspaceSheet {}
+    if App.sheet == "clean": CleanSheet {}
     if App.sheet == "delete": DeleteSheet {}
     if App.sheet == "login": LoginSheet {}
     if App.sheet == "route": RouteSheet {}

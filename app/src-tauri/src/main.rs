@@ -13,6 +13,7 @@
 slint::include_modules!();
 
 mod app;
+mod cleanup;
 mod quota;
 mod workspaces;
 mod i18n;

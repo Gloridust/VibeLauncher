@@ -276,6 +276,23 @@ export component WorkspaceSheet inherits Sheet {
     }
 }
 
+export component CleanSheet inherits Sheet {
+    title: App.clean-title;
+    subtitle: Tr.t(Tr.lang, "clean.body");
+    Hint { text: Tr.t(Tr.lang, "clean.keep"); }
+    if App.clean-running: ErrorText { text: Tr.t(Tr.lang, "clean.stop"); }
+    if App.clean-error != "": ErrorText { text: App.clean-error; }
+    Footer {
+        Btn { text: Tr.t(Tr.lang, "action.cancel"); enabled: !App.clean-busy; clicked => { App.sheet-close(); } }
+        Btn {
+            kind: "danger"; text: Tr.t(Tr.lang, "clean.confirm");
+            enabled: !App.clean-busy && !App.clean-running;
+            busy: App.clean-busy;
+            clicked => { App.clean-confirm(); }
+        }
+    }
+}
+
 export component DeleteSheet inherits Sheet {
     title: App.del-title;
     subtitle: App.del-sub;

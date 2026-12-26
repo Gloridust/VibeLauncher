@@ -195,6 +195,13 @@ export global App {
     in property <bool> ps-app-note-warn;
     in property <bool> ps-app-checking;
 
+    in property <string> clean-title;
+    in property <string> clean-error;
+    in property <bool> clean-busy;
+    in property <bool> clean-running;
+    callback clean(string);
+    callback clean-confirm();
+
     in property <string> del-title;
     in property <string> del-sub;
     in-out property <bool> del-with-data;
